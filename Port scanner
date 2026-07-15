@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Simple multi-threaded TCP port scanner.
+Author: [Your Name]
+"""
+
+import socket
+import threading
+from queue import Queue
+
+
+NUM_THREADS = 100          
+TIMEOUT = 1.0              
+
+
+port_queue = Queue()
+open_ports = []
+lock = threading.Lock()
+
+
+def resolve_target(target: str) -> str:
+    """Convert hostname to IPv4 address."""
+    try:
+        return socket.gethostbyname(target)
+    except socket.gaierror:
+        raise ValueError(f"Could not resolve hostname: {target}")
+
+
+def scan_port(ip: str, port: int) -> bool:
+    """Attempt a TCP connection to ip:port. Return True if open."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(TIMEOUT)
+            result = s.connect_ex((ip, port))
+            return result == 0
+    except socket.error:
+        return False
+
+
+def worker(ip: str):
+    """Worker thread: pull ports from queue, scan, record open ones."""
+    while not port_queue.empty():
+        port = port_queue.get()
+        if scan_port(ip, port):
+            with lock:
+                open_ports.append(port)
+        port_queue.task_done()
+
+
+def run_scanner(target: str, start_port: int, end_port: int):
+    """Main entry point for the scanner."""
+    ip = resolve_target(target)
+    print(f"\n{'=' * 50}")
+    print(f"  Scanning target : {target} ({ip})")
+    print(f"  Port range      : {start_port} – {end_port}")
+    print(f"{'=' * 50}\n")
+
+   
+    for port in range(start_port, end_port + 1):
+        port_queue.put(port)
+
+    threads = []
+    for _ in range(min(NUM_THREADS, end_port - start_port + 1)):
+        t = threading.Thread(target=worker, args=(ip,), daemon=True)
+        t.start()
+        threads.append(t)
+
+    port_queue.join()  
+
+  
+    if open_ports:
+        print("Open ports:")
+        for p in sorted(open_ports):
+            print(f"  • {p}/tcp")
+    else:
+        print("No open ports found in the specified range.")
+    print()
+
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) == 2:
+        host = sys.argv[1]
+        p_start, p_end = 1, 1024  # Default: well-known ports
+    elif len(sys.argv) == 4:
+        host = sys.argv[1]
+        p_start, p_end = int(sys.argv[2]), int(sys.argv[3])
+    else:
+        print(f"Usage: {sys.argv[0]} <target> [start_port end_port]")
+        print(f"       {sys.argv[0]} 192.168.1.1")
+        print(f"       {sys.argv[0]} example.com 20 80")
+        sys.exit(1)
+
+    try:
+        run_scanner(host, p_start, p_end)
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nScan aborted by user.")
+        sys.exit(0)
